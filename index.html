@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PROGRESS // async assistant</title>
+<!--
+  PROGRESS — retro-CRT clickable prototype
+  Single file. No frameworks. No build. Mock/in-memory data only.
+  Run: open this file in a browser, or `python3 -m http.server` then visit it.
+  The Google Fonts import is best-effort; if offline it silently falls back to
+  a system monospace, so the prototype stays dependency-free in practice.
+-->
+<style>
+  /* Best-effort retro font; degrades to system monospace when offline. */
+  @import url('https://fonts.googleapis.com/css2?family=VT323&family=IBM+Plex+Mono:wght@400;600&display=swap');
+
+  :root {
+    --bg:        #0a0e0a;
+    --bg-panel:  #0d140d;
+    --ink:       #33ff66;   /* phosphor green   */
+    --ink-dim:   #1f8a3d;
+    --amber:     #ffb000;   /* awaiting you     */
+    --cyan:      #33e6ff;   /* new question     */
+    --red:       #ff4d4d;   /* blocked / urgent */
+    --border:    #1f8a3d;
+    --shadow:    #052b12;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: 'VT323', 'IBM Plex Mono', 'Courier New', monospace;
+    min-height: 100%;
+  }
+
+  body {
+    font-size: 20px;
+    line-height: 1.35;
+    letter-spacing: 0.3px;
+    /* faint CRT glow vignette */
+    background:
+      radial-gradient(ellipse at center, rgba(20,40,20,0.35) 0%, rgba(0,0,0,0.85) 100%),
+      var(--bg);
+    overflow-x: hidden;
+  }
+
+  /* Scanline + flicker overlay (pointer-events:none so clicks pass through) */
+  #scanlines {
+    pointer-events: none;
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: repeating-linear-gradient(
+      to bottom,
+      rgba(0,0,0,0)   0px,
+      rgba(0,0,0,0)   2px,
+      rgba(0,0,0,0.22) 3px,
+      rgba(0,0,0,0.22) 4px
+    );
+    mix-blend-mode: multiply;
+    animation: flicker 4s infinite steps(60);
+  }
+  @keyframes flicker { 0%,100%{opacity:.95} 3%{opacity:.82} 6%{opacity:.97} 50%{opacity:.9} }
+
+  .wrap {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 18px 16px 64px;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* ---------- Top bar ---------- */
+  header.topbar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 2px solid var(--border);
+    padding-bottom: 8px;
+    margin-bottom: 14px;
+  }
+  .brand {
+    font-size: 34px;
+    text-transform: uppercase;
+    letter-spacing: 4px;
+    text-shadow: 0 0 6px var(--ink), 0 0 14px rgba(51,255,102,0.4);
+  }
+  .brand .cursor {
+    animation: blink 1s steps(2) infinite;
+    color: var(--ink);
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+  .tagline { font-size: 16px; color: var(--ink-dim); }
+
+  /* ---------- Boot screen ---------- */
+  #boot {
+    position: fixed; inset: 0; z-index: 5000;
+    background: var(--bg);
+    padding: 8vh 6vw;
+    font-size: 22px;
+    white-space: pre-wrap;
+  }
+  #boot .line { opacity: 0; }
+  #boot .ok { color: var(--ink); }
+  #boot .hint { color: var(--ink-dim); margin-top: 18px; font-size: 18px; }
+
+  /* ---------- Buttons ---------- */
+  button {
+    font-family: inherit;
+    font-size: 18px;
+    color: var(--ink);
+    background: var(--bg-panel);
+    border: 2px solid var(--border);
+    padding: 6px 14px;
+    cursor: pointer;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    box-shadow: 3px 3px 0 var(--shadow);
+    transition: transform .04s ease;
+  }
+  button:hover { background: #112011; box-shadow: 0 0 8px rgba(51,255,102,0.5); }
+  button:active { transform: translate(3px,3px); box-shadow: none; }
+  button.ghost { box-shadow: none; border-color: var(--ink-dim); color: var(--ink-dim); }
+  button.cyan  { color: var(--cyan); border-color: var(--cyan); }
+  button.amber { color: var(--amber); border-color: var(--amber); }
+
+  /* ---------- Project cards ---------- */
+  .legend {
+    display: flex; gap: 18px; flex-wrap: wrap;
+    font-size: 16px; color: var(--ink-dim);
+    margin-bottom: 16px;
+  }
+  .legend .dot { display:inline-block; width:12px; height:12px; margin-right:6px; vertical-align:middle; border:1px solid currentColor; }
+  .swatch-green { color: var(--ink); }   .swatch-green .dot { background: var(--ink); }
+  .swatch-amber { color: var(--amber); } .swatch-amber .dot { background: var(--amber); }
+  .swatch-cyan  { color: var(--cyan); }  .swatch-cyan  .dot { background: var(--cyan); }
+
+  .card {
+    border: 2px solid var(--border);
+    background: var(--bg-panel);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    cursor: pointer;
+    box-shadow: 4px 4px 0 var(--shadow);
+    position: relative;
+  }
+  .card:hover { box-shadow: 0 0 12px rgba(51,255,102,0.35); }
+  .card.s-amber { border-color: var(--amber); }
+  .card.s-cyan  { border-color: var(--cyan); }
+  .card .title { font-size: 24px; text-transform: uppercase; letter-spacing: 1px; }
+  .card .summary { font-size: 16px; color: var(--ink-dim); margin: 4px 0 10px; }
+  .card .meta { display:flex; justify-content: space-between; align-items:center; font-size: 15px; }
+
+  .badge {
+    border: 1px solid currentColor; padding: 1px 8px; font-size: 14px;
+    text-transform: uppercase; letter-spacing: 1px;
+  }
+  .b-green { color: var(--ink); }
+  .b-amber { color: var(--amber); }
+  .b-cyan  { color: var(--cyan); }
+
+  /* ---------- Blocky 90s progress bar ---------- */
+  .pbar {
+    font-size: 18px; letter-spacing: 2px; margin: 8px 0 4px;
+    white-space: nowrap; overflow: hidden;
+  }
+  .pbar .fill { color: var(--ink); text-shadow: 0 0 6px rgba(51,255,102,.6); }
+  .pbar.amber .fill { color: var(--amber); text-shadow: 0 0 6px rgba(255,176,0,.5); }
+  .pbar.cyan  .fill { color: var(--cyan);  text-shadow: 0 0 6px rgba(51,230,255,.5); }
+  .pbar .empty { color: #14361a; }
+  .pbar .pct { color: var(--ink-dim); margin-left: 10px; font-size: 16px; }
+
+  /* ---------- Feed view ---------- */
+  .feed-head { display:flex; align-items:center; gap:12px; margin-bottom:12px; }
+  .feed-head .title { font-size: 26px; text-transform: uppercase; letter-spacing:1px; }
+
+  .counter {
+    border: 2px solid var(--cyan);
+    color: var(--cyan);
+    padding: 8px 12px;
+    margin: 6px 0 18px;
+    font-size: 18px;
+    display: flex; align-items: center; justify-content: space-between;
+    box-shadow: 0 0 10px rgba(51,230,255,0.25);
+  }
+  .counter .n {
+    font-size: 30px; min-width: 42px; text-align:center;
+    text-shadow: 0 0 8px var(--cyan);
+  }
+  .counter.bump { animation: bump .5s ease; }
+  @keyframes bump { 0%{transform:scale(1)} 30%{transform:scale(1.12); filter:brightness(1.6)} 100%{transform:scale(1)} }
+
+  .thread { display:flex; flex-direction: column; gap: 12px; margin-bottom: 18px; }
+
+  .msg { max-width: 86%; padding: 10px 13px; border: 2px solid var(--border); position: relative; }
+  .msg .who { font-size: 13px; letter-spacing: 1px; text-transform: uppercase; color: var(--ink-dim); margin-bottom: 4px; }
+  .msg .body { font-size: 19px; }
+  .msg .time { font-size: 12px; color: var(--ink-dim); margin-top: 6px; text-align: right; }
+
+  /* incoming AI question = like a received text, left aligned, cyan accent */
+  .msg.ai {
+    align-self: flex-start;
+    border-color: var(--cyan);
+    background: #08141a;
+    box-shadow: 3px 3px 0 #04181f;
+  }
+  .msg.ai .body { color: #c9fbff; }
+  .msg.ai .who { color: var(--cyan); }
+
+  /* user reply = sent text, right aligned, green */
+  .msg.me {
+    align-self: flex-end;
+    border-color: var(--ink-dim);
+    background: #0c170c;
+    box-shadow: 3px 3px 0 var(--shadow);
+  }
+  .msg.me .who { color: var(--ink); }
+
+  .msg.ai.fresh { animation: typein .35s ease; }
+  @keyframes typein { from{opacity:0; transform: translateY(6px)} to{opacity:1} }
+
+  /* ---------- Reply box ---------- */
+  .replybar { border: 2px solid var(--border); padding: 10px; background: var(--bg-panel); }
+  .replybar textarea {
+    width: 100%; resize: vertical; min-height: 56px;
+    background: #060a06; color: var(--ink);
+    border: 1px solid var(--ink-dim); padding: 8px;
+    font-family: inherit; font-size: 18px;
+  }
+  .replybar textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 8px rgba(51,255,102,.4); }
+  .replybar .row { display:flex; justify-content: space-between; align-items:center; margin-top: 8px; gap: 10px; }
+  .replybar .hint { font-size: 14px; color: var(--ink-dim); }
+
+  /* +1 / +4 mechanic */
+  .more { margin: 4px 0 14px; }
+  .more .prompt { font-size: 16px; color: var(--ink-dim); margin-bottom: 8px; }
+  .more .btns { display:flex; gap: 10px; flex-wrap: wrap; }
+
+  .backlink { color: var(--ink-dim); cursor: pointer; font-size: 16px; text-transform: uppercase; letter-spacing:1px; }
+  .backlink:hover { color: var(--ink); }
+
+  .hidden { display: none !important; }
+
+  .footnote { margin-top: 36px; font-size: 13px; color: #14361a; text-align:center; border-top: 1px solid #102810; padding-top: 12px; }
+</style>
+</head>
+<body>
+<div id="scanlines"></div>
+
+<!-- ============ BOOT SCREEN ============ -->
+<div id="boot">
+<div class="line">PROGRESS OS v0.1  —  async priority assistant</div>
+<div class="line">--------------------------------------------</div>
+<div class="line">> mounting /projects ............... <span class="ok">[ OK ]</span></div>
+<div class="line">> loading per-project memory ....... <span class="ok">[ OK ]</span></div>
+<div class="line">> attaching channel: telegram ...... <span class="ok">[ OK ]</span></div>
+<div class="line">> scheduler online (10:30 / 13:30 / 18:30) <span class="ok">[ OK ]</span></div>
+<div class="line">> model adapter: claude | gpt | gemini ... <span class="ok">[ OK ]</span></div>
+<div class="line hint">press any key to continue_</div>
+</div>
+
+<!-- ============ APP ============ -->
+<div class="wrap" id="app" style="opacity:0">
+  <header class="topbar">
+    <div class="brand">PROGRESS<span class="cursor">_</span></div>
+    <div class="tagline">it texts you first.</div>
+  </header>
+
+  <!-- DASHBOARD -->
+  <section id="dashboard">
+    <div class="legend">
+      <span class="swatch-green"><span class="dot"></span>on-track</span>
+      <span class="swatch-amber"><span class="dot"></span>awaiting you</span>
+      <span class="swatch-cyan"><span class="dot"></span>new question</span>
+    </div>
+    <div id="cards"><!-- project cards injected here --></div>
+    <div class="footnote">
+      mock prototype · in-memory only · no backend wired<br/>
+      design: phosphor CRT · color = meaning · the blocky bar is the brand
+    </div>
+  </section>
+
+  <!-- FEED (single project) -->
+  <section id="feed" class="hidden">
+    <div class="feed-head">
+      <span class="backlink" id="back">&lt; projects</span>
+    </div>
+    <div class="feed-head">
+      <span class="title" id="feed-title">PROJECT</span>
+    </div>
+    <div class="pbar" id="feed-pbar"></div>
+
+    <div class="counter" id="counter">
+      <span>OUTSTANDING QUESTIONS</span>
+      <span class="n" id="counter-n">0</span>
+    </div>
+
+    <div class="thread" id="thread"><!-- messages --></div>
+
+    <!-- +1 / +4 expansion, shown after a reply -->
+    <div class="more hidden" id="more">
+      <div class="prompt" id="more-prompt">Nice. Want to keep going while you're here?</div>
+      <div class="btns">
+        <button class="cyan" id="plus1">+1 MORE</button>
+        <button class="cyan" id="plus4">+4 MORE</button>
+        <button class="ghost" id="enough">that's enough</button>
+      </div>
+    </div>
+
+    <!-- reply box -->
+    <div class="replybar" id="replybar">
+      <textarea id="reply" placeholder="reply like a text…"></textarea>
+      <div class="row">
+        <span class="hint" id="reply-hint">↵ reply feeds straight into this project's memory</span>
+        <button id="send">SEND ▸</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+/* =========================================================================
+   PROGRESS — mock in-memory prototype logic
+   No backend. Everything below simulates the AI's outbound micro-questions
+   and the per-project memory the brief describes.
+   ========================================================================= */
+
+// ---- Mock data: each project = a context record (title/summary/progress/feed) ----
+const PROJECTS = [
+  {
+    id: 'bday',
+    title: "Brother's Birthday",
+    summary: "Find a gift + plan something for next week.",
+    status: 'cyan',        // new question waiting
+    progress: 25,
+    // Pool of AI micro-questions the scheduler could send for this project.
+    // The first item is the live "incoming" prompt from the brief.
+    feed: [
+      { who:'ai', body:"You need to think about what to get your brother for his birthday next week. Let's break this down so it's manageable. What are the top 3 topics you've spoken to him about recently? — OR — what's an object you remember him holding as a kid?", time:'10:31' }
+    ],
+    pool: [
+      "Quick one: what's his budget ceiling in your head — under $50, under $150, or sky's the limit?",
+      "Of the topics you mentioned, which one lights him up the most when he talks about it?",
+      "Is this gift better as a *thing* he keeps or an *experience* you do together?",
+      "Does he already own the obvious version of that? (so we skip it)",
+      "When's the actual date, and do you need it shipped or handed over in person?",
+      "One word: should this gift make him laugh, or make him feel known?"
+    ]
+  },
+  {
+    id: 'novel',
+    title: "Finish the Novel",
+    summary: "Draft 2 — push chapters 9–14 to done.",
+    status: 'amber',       // awaiting you
+    progress: 62,
+    feed: [
+      { who:'ai', body:"Chapter 11 stalled 3 days ago. One sentence: what does your protagonist want on this page that she can't say out loud?", time:'13:30' }
+    ],
+    pool: [
+      "What's the smallest scene you could finish in 20 minutes today?",
+      "Is chapter 11 a plot problem or a feeling problem? Pick one.",
+      "Who's the last character that surprised you, and what did they do?",
+      "If you cut this chapter entirely, what would the reader actually miss?",
+      "What line are you secretly proud of? Let's build the scene around it."
+    ]
+  },
+  {
+    id: 'fitness',
+    title: "Marathon Base Build",
+    summary: "16-week plan, currently week 3.",
+    status: 'green',       // on-track
+    progress: 78,
+    feed: [
+      { who:'ai', body:"Week 3 is on pace — nice. Did this morning's easy run actually stay easy, or did it creep into tempo?", time:'10:30' }
+    ],
+    pool: [
+      "How did the legs feel on the last mile — fresh, flat, or fried?",
+      "What's the one thing most likely to derail this week's long run?",
+      "Sleep last night: under 6, around 7, or solid 8+?",
+      "Pick your reward for hitting all 4 runs this week."
+    ]
+  },
+  {
+    id: 'launch',
+    title: "Q3 Product Launch",
+    summary: "Coordinate eng, design, GTM for the September ship.",
+    status: 'amber',
+    progress: 41,
+    feed: [
+      { who:'ai', body:"Decision point for you: the beta list is at 80%. Do we hold launch for 100%, or ship to the 80% now and backfill? You're the tiebreaker.", time:'18:30' }
+    ],
+    pool: [
+      "Which single dependency, if it slipped, would move the date? Name it.",
+      "Who hasn't replied that you need a yes from before Friday?",
+      "What's the riskiest assumption in the GTM plan right now?",
+      "If you could only ship one headline feature, which one?",
+      "What would 'launch went great' look like in one metric?"
+    ]
+  }
+];
+
+// ---------- Boot sequence ----------
+(function boot() {
+  const lines = document.querySelectorAll('#boot .line');
+  lines.forEach((ln, i) => {
+    setTimeout(() => { ln.style.transition = 'opacity .2s'; ln.style.opacity = 1; }, 220 * i);
+  });
+  const dismiss = () => {
+    document.getElementById('boot').classList.add('hidden');
+    const app = document.getElementById('app');
+    app.style.transition = 'opacity .4s';
+    app.style.opacity = 1;
+    window.removeEventListener('keydown', dismiss);
+    window.removeEventListener('click', dismiss);
+  };
+  // Auto-advance, or skip on key/click.
+  setTimeout(dismiss, 220 * lines.length + 1200);
+  window.addEventListener('keydown', dismiss);
+  window.addEventListener('click', dismiss);
+})();
+
+// ---------- Blocky progress bar renderer ----------
+function progressBar(pct, status) {
+  const slots = 20;
+  const filled = Math.round((pct / 100) * slots);
+  const fill = '█'.repeat(filled);
+  const empty = '░'.repeat(slots - filled);
+  const cls = status === 'amber' ? 'amber' : status === 'cyan' ? 'cyan' : '';
+  return `<div class="pbar ${cls}">[<span class="fill">${fill}</span><span class="empty">${empty}</span>]<span class="pct">${pct}%</span></div>`;
+}
+
+// ---------- Dashboard render ----------
+function renderDashboard() {
+  const wrap = document.getElementById('cards');
+  wrap.innerHTML = '';
+  PROJECTS.forEach(p => {
+    const outstanding = p.feed.filter(m => m.who === 'ai' && !m.answered).length;
+    const badge = p.status === 'green'
+      ? '<span class="badge b-green">on-track</span>'
+      : p.status === 'amber'
+        ? '<span class="badge b-amber">awaiting you</span>'
+        : '<span class="badge b-cyan">new question</span>';
+    const card = document.createElement('div');
+    card.className = 'card ' + (p.status === 'amber' ? 's-amber' : p.status === 'cyan' ? 's-cyan' : '');
+    card.innerHTML = `
+      <div class="title">${p.title}</div>
+      <div class="summary">${p.summary}</div>
+      ${progressBar(p.progress, p.status)}
+      <div class="meta">
+        ${badge}
+        <span>${outstanding} question${outstanding === 1 ? '' : 's'} waiting ▸</span>
+      </div>`;
+    card.addEventListener('click', () => openFeed(p.id));
+    wrap.appendChild(card);
+  });
+}
+
+// ---------- Feed (single project) ----------
+let current = null;
+
+function openFeed(id) {
+  current = PROJECTS.find(p => p.id === id);
+  document.getElementById('dashboard').classList.add('hidden');
+  document.getElementById('feed').classList.remove('hidden');
+  document.getElementById('feed-title').textContent = current.title;
+  document.getElementById('feed-pbar').innerHTML = progressBar(current.progress, current.status);
+  document.getElementById('more').classList.add('hidden');
+  renderThread();
+  updateCounter(false);
+  window.scrollTo(0, 0);
+}
+
+function renderThread() {
+  const t = document.getElementById('thread');
+  t.innerHTML = '';
+  current.feed.forEach(m => {
+    const el = document.createElement('div');
+    el.className = 'msg ' + (m.who === 'ai' ? 'ai' : 'me') + (m._fresh ? ' fresh' : '');
+    el.innerHTML = `
+      <div class="who">${m.who === 'ai' ? 'PROGRESS' : 'YOU'}</div>
+      <div class="body">${m.body}</div>
+      <div class="time">${m.time || ''}</div>`;
+    t.appendChild(el);
+    m._fresh = false;
+  });
+}
+
+function outstandingCount() {
+  return current.feed.filter(m => m.who === 'ai' && !m.answered).length;
+}
+
+function updateCounter(bump) {
+  const n = outstandingCount();
+  const el = document.getElementById('counter-n');
+  el.textContent = n;
+  if (bump) {
+    const c = document.getElementById('counter');
+    c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump');
+  }
+}
+
+function nowStamp() {
+  const d = new Date();
+  return String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+}
+
+// Mark the latest unanswered AI question as answered, append user reply.
+function sendReply(text) {
+  // answer the most recent unanswered AI question
+  for (let i = current.feed.length - 1; i >= 0; i--) {
+    if (current.feed[i].who === 'ai' && !current.feed[i].answered) {
+      current.feed[i].answered = true;
+      break;
+    }
+  }
+  current.feed.push({ who:'me', body: text, time: nowStamp() });
+  // a reply moves the project along + flips it toward on-track
+  current.progress = Math.min(99, current.progress + 4);
+  if (current.status === 'cyan') current.status = 'amber';
+  renderThread();
+  updateCounter(true);
+  document.getElementById('feed-pbar').innerHTML = progressBar(current.progress, current.status);
+  // offer the +1 / +4 expansion
+  showMore();
+  scrollFeedDown();
+}
+
+// Pull the next question from the project's pool (the AI "thinking of more").
+function nextFromPool() {
+  if (!current.pool || current.pool.length === 0) {
+    return "What's the single next action that would move this forward today?";
+  }
+  return current.pool.shift();
+}
+
+// Add N new AI questions — this is what makes the counter go UP after a reply.
+function addQuestions(n) {
+  for (let i = 0; i < n; i++) {
+    current.feed.push({ who:'ai', body: nextFromPool(), time: nowStamp(), _fresh: true });
+  }
+  renderThread();
+  updateCounter(true);
+  hideMore();
+  scrollFeedDown();
+}
+
+function showMore() {
+  const more = document.getElementById('more');
+  const remaining = current.pool ? current.pool.length : 0;
+  document.getElementById('plus4').style.display = remaining >= 4 ? '' : 'none';
+  document.getElementById('plus1').style.display = remaining >= 1 ? '' : 'none';
+  document.getElementById('more-prompt').textContent = remaining > 0
+    ? "Got it — that's in your project's memory. Want to knock out a few more while you're here?"
+    : "That's everything queued. I'll text you the next one later. ✓";
+  document.getElementById('enough').textContent = remaining > 0 ? "that's enough" : "back to projects";
+  more.classList.remove('hidden');
+}
+function hideMore() { document.getElementById('more').classList.add('hidden'); }
+
+function scrollFeedDown() {
+  setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 60);
+}
+
+// ---------- Wire up events ----------
+document.getElementById('send').addEventListener('click', () => {
+  const ta = document.getElementById('reply');
+  const text = ta.value.trim();
+  if (!text) { ta.focus(); return; }
+  ta.value = '';
+  sendReply(text);
+});
+
+document.getElementById('reply').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.getElementById('send').click(); }
+});
+
+document.getElementById('plus1').addEventListener('click', () => addQuestions(1));
+document.getElementById('plus4').addEventListener('click', () => addQuestions(4));
+document.getElementById('enough').addEventListener('click', () => {
+  const remaining = current.pool ? current.pool.length : 0;
+  if (remaining === 0) { backToDashboard(); }
+  else { hideMore(); document.getElementById('reply').focus(); }
+});
+
+document.getElementById('back').addEventListener('click', backToDashboard);
+
+function backToDashboard() {
+  document.getElementById('feed').classList.add('hidden');
+  document.getElementById('dashboard').classList.remove('hidden');
+  renderDashboard();
+  window.scrollTo(0, 0);
+}
+
+// ---------- Init ----------
+renderDashboard();
+</script>
+</body>
+</html>
